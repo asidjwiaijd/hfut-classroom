@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_controller.dart';
+import '../services/ai_quiz_service.dart';
 import '../services/classroom_answer.dart';
 import '../services/classroom_materials.dart';
 import '../services/qr_notifier.dart';
@@ -56,7 +57,9 @@ class _LiveCodeDialog extends StatelessWidget {
               value: scanner.background,
               onChanged: app.setBackgroundScan,
               title: const Text('后台持续检测直播 PPT'),
-              subtitle: const Text('关闭此窗口后继续每 2 秒截一帧检测，并在「课程助手 → 扫签到」按策略自动提交'),
+              subtitle: const Text(
+                '关闭此窗口后继续每 2 秒截一帧检测，并在「课程助手 → 扫签到」按策略自动提交',
+              ),
             ),
             if (!app.playback.tiles.any(
               (tile) => tile.source.live && tile.source.isPpt,
@@ -107,15 +110,65 @@ class _AnswerDialog extends StatefulWidget {
 
 class _AnswerDialogState extends State<_AnswerDialog> {
   late final _input = TextEditingController(text: widget.question);
-  final _agent = ClassroomAnswer();
+  final _quiz = AiQuizService();
+
+  late AiQuizProtocol _protocol = widget.app.aiQuizConfig.protocol;
+  late final _baseUrlCtrl = TextEditingController(
+    text: widget.app.aiQuizConfig.baseUrl,
+  );
+  late final _modelCtrl = TextEditingController(
+    text: widget.app.aiQuizConfig.model,
+  );
+  late final _apiKeyCtrl = TextEditingController(
+    text: widget.app.aiQuizConfig.apiKey,
+  );
+  late String _effort = widget.app.aiQuizConfig.reasoningEffort;
+  late bool _enableVision = widget.app.aiQuizConfig.enableVision;
+
+  bool _showConfig = false;
+  bool _testing = false;
+  String _testHint = '';
+
   CancelToken? _request;
   Uint8List? _png;
   bool _capturing = false;
   bool _importing = false;
   List<String> _questions = const [];
   int _selectedQuestion = 0;
-  String _answer = '';
+  AiQuizResult? _result;
   String _error = '';
+
+  AiQuizConfig _currentConfig({String? fallbackKey}) => AiQuizConfig(
+        protocol: _protocol,
+        baseUrl: _baseUrlCtrl.text.trim(),
+        model: _modelCtrl.text.trim(),
+        apiKey: _apiKeyCtrl.text.trim().isNotEmpty
+            ? _apiKeyCtrl.text.trim()
+            : (fallbackKey ?? ''),
+        reasoningEffort: _effort,
+        enableVision: _enableVision,
+      );
+
+  Future<void> _saveConfig() async {
+    await widget.app.saveAiQuizConfig(_currentConfig());
+    if (mounted) toast(context, 'AI 随堂题配置已保存');
+  }
+
+  Future<void> _testConnection() async {
+    setState(() {
+      _testing = true;
+      _testHint = '';
+    });
+    final fallback = _apiKeyCtrl.text.trim().isEmpty
+        ? await widget.app.storage.secret('dashscope_key')
+        : '';
+    final res = await _quiz.testConnection(_currentConfig(fallbackKey: fallback));
+    if (!mounted) return;
+    setState(() {
+      _testing = false;
+      _testHint = res.ok ? '连通正常：${res.reply}' : '测试失败：${res.error}';
+    });
+  }
 
   Future<void> _importQuestions() async {
     setState(() {
@@ -150,7 +203,7 @@ class _AnswerDialogState extends State<_AnswerDialog> {
     _selectedQuestion = index;
     _input.text = _questions[index];
     _png = null;
-    _answer = '';
+    _result = null;
     _error = '';
   }
 
@@ -176,22 +229,40 @@ class _AnswerDialogState extends State<_AnswerDialog> {
     setState(() {
       _request = token;
       _error = '';
-      _answer = '';
+      _result = null;
     });
     try {
-      final key = await widget.app.storage.secret('dashscope_key');
+      var key = _apiKeyCtrl.text.trim();
+      if (key.isEmpty) {
+        key = await widget.app.storage.secret('ai_quiz_api_key');
+      }
+      if (key.isEmpty) {
+        key = await widget.app.storage.secret('dashscope_key');
+      }
       if (!mounted || token.isCancelled) return;
-      final answer = await _agent.generate(
-        apiKey: key,
-        input: _input.text,
-        png: _png,
+      final cfg = _currentConfig(fallbackKey: key);
+      final normalizedInput = _input.text.trim().isEmpty
+          ? ''
+          : classroomQuestion(_input.text);
+      final res = await _quiz.solve(
+        config: cfg,
+        questionText: normalizedInput,
+        imageBytes: _png,
+        imageMime: 'image/png',
         cancelToken: token,
       );
-      if (mounted && !token.isCancelled) setState(() => _answer = answer);
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        if (res.ok) {
+          _result = res;
+        } else {
+          _error = res.hint.isNotEmpty ? '${res.error}\n${res.hint}' : res.error;
+        }
+      });
     } catch (error) {
       if (mounted && !token.isCancelled) {
         setState(
-          () => _error = error is StateError ? error.message : '无法读取答题配置。',
+          () => _error = error is StateError ? error.message : '答题请求异常：$error',
         );
       }
     } finally {
@@ -202,24 +273,182 @@ class _AnswerDialogState extends State<_AnswerDialog> {
   @override
   void dispose() {
     _request?.cancel();
-    _agent.close();
+    _quiz.close();
     _input.dispose();
+    _baseUrlCtrl.dispose();
+    _modelCtrl.dispose();
+    _apiKeyCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final busy = _request != null;
     final preparing = _capturing || _importing;
     final png = _png;
+    final res = _result;
+
     return AlertDialog(
-      title: const Text('课堂答题'),
+      title: Row(
+        children: [
+          const Expanded(child: Text('课堂答题 · 多模态 AI')),
+          TextButton.icon(
+            onPressed: busy ? null : () => setState(() => _showConfig = !_showConfig),
+            icon: Icon(_showConfig ? Icons.expand_less : Icons.tune, size: 17),
+            label: Text(
+              _showConfig ? '收起模型配置' : '${_protocol.id} · ${_modelCtrl.text}',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ],
+      ),
       scrollable: true,
       content: SizedBox(
-        width: 540,
+        width: 580,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (_showConfig) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.canvas,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: p.lineColor),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in AiQuizPreset.all)
+                          ActionChip(
+                            label: Text(preset.label, style: const TextStyle(fontSize: 11.5)),
+                            onPressed: () => setState(() {
+                              _protocol = preset.protocol;
+                              _baseUrlCtrl.text = preset.baseUrl;
+                              _modelCtrl.text = preset.model;
+                            }),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<AiQuizProtocol>(
+                      key: ValueKey(_protocol),
+                      initialValue: _protocol,
+                      decoration: const InputDecoration(
+                        labelText: '接口协议（支持 4 大协议）',
+                        isDense: true,
+                      ),
+                      items: AiQuizProtocol.values
+                          .map((v) => DropdownMenuItem(value: v, child: Text(v.label)))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setState(() => _protocol = v);
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: _baseUrlCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Base URL',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: _modelCtrl,
+                            decoration: const InputDecoration(
+                              labelText: '模型名称',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: _apiKeyCtrl,
+                            obscureText: true,
+                            decoration: const InputDecoration(
+                              labelText: 'API Key（留空自动回退百炼 Key）',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: DropdownButtonFormField<String>(
+                            key: ValueKey(_effort),
+                            initialValue: _effort,
+                            decoration: const InputDecoration(
+                              labelText: '深度思考',
+                              isDense: true,
+                            ),
+                            items: const [
+                              DropdownMenuItem(value: '', child: Text('默认')),
+                              DropdownMenuItem(value: 'low', child: Text('低 (1K)')),
+                              DropdownMenuItem(value: 'medium', child: Text('中 (4K)')),
+                              DropdownMenuItem(value: 'high', child: Text('高 (8K)')),
+                            ],
+                            onChanged: (v) => setState(() => _effort = v ?? ''),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            value: _enableVision,
+                            onChanged: (v) => setState(() => _enableVision = v ?? true),
+                            title: const Text('同时解析 PPT 图像（图文双保险）', style: TextStyle(fontSize: 12)),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _testing ? null : _testConnection,
+                          child: Text(_testing ? '测试中…' : '连通测试'),
+                        ),
+                        FilledButton.tonal(
+                          onPressed: _saveConfig,
+                          child: const Text('保存配置'),
+                        ),
+                      ],
+                    ),
+                    if (_testHint.isNotEmpty)
+                      Text(
+                        _testHint,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: _testHint.startsWith('连通正常')
+                              ? p.successColor
+                              : p.errorColor,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             if (_questions.length > 1)
               DropdownButton<int>(
                 isExpanded: true,
@@ -258,15 +487,16 @@ class _AnswerDialogState extends State<_AnswerDialog> {
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
+              runSpacing: 6,
               children: [
                 OutlinedButton.icon(
                   onPressed: busy || preparing ? null : _importQuestions,
-                  icon: const Icon(Icons.file_open_outlined),
+                  icon: const Icon(Icons.file_open_outlined, size: 17),
                   label: Text(_importing ? '正在导入…' : '导入课程助手题目'),
                 ),
                 OutlinedButton.icon(
                   onPressed: busy || preparing ? null : _capture,
-                  icon: const Icon(Icons.screenshot_monitor_outlined),
+                  icon: const Icon(Icons.screenshot_monitor_outlined, size: 17),
                   label: Text(_capturing ? '正在截取…' : '截取当前 PPT'),
                 ),
                 if (png != null)
@@ -283,23 +513,86 @@ class _AnswerDialogState extends State<_AnswerDialog> {
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Image.memory(png, height: 128, fit: BoxFit.contain),
               ),
-            const SizedBox(height: 8),
-            const Text('生成时会把题目及所选截图发送给阿里云百炼，调用可能计费。'),
-            if (busy) const LinearProgressIndicator(),
-            if (_error.isNotEmpty)
-              Text(_error, style: TextStyle(color: context.palette.errorColor)),
-            if (_answer.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              '当前将通过 ${_protocol.id}（${_modelCtrl.text}）发送${png != null && _enableVision ? '题干 + PPT 截图' : '题干文字'}进行分析，仅供参考不自动提交。',
+              style: TextStyle(fontSize: 11.5, color: p.mutedText),
+            ),
+            if (busy) const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: LinearProgressIndicator(),
+            ),
+            if (_error.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(_error, style: TextStyle(color: p.errorColor, fontSize: 12.5)),
+            ],
+            if (res != null) ...[
               const Divider(height: 24),
-              const Text('建议答案', style: TextStyle(fontWeight: FontWeight.w600)),
-              SelectableText(_answer),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () =>
-                      Clipboard.setData(ClipboardData(text: _answer)),
-                  icon: const Icon(Icons.copy_outlined),
-                  label: const Text('复制答案'),
-                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text('建议答案', style: TextStyle(fontWeight: FontWeight.w600)),
+                  if (res.suggested.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: p.accent.withValues(alpha: .15),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        res.suggested,
+                        style: TextStyle(
+                          color: p.accent,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                    ),
+                  if (res.confidenceLabel.isNotEmpty)
+                    _confidenceBadge(p, res.confidence, res.confidenceLabel),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: p.lineColor.withValues(alpha: .45),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      res.usedImage ? '文字 + PPT 识图' : '纯文字',
+                      style: TextStyle(fontSize: 11, color: p.mutedText),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SelectableText(
+                res.explanation.isNotEmpty ? res.explanation : res.raw,
+                style: const TextStyle(height: 1.55),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: res.raw));
+                      toast(context, '已复制解答全文');
+                    },
+                    icon: const Icon(Icons.copy_outlined, size: 16),
+                    label: const Text('复制答案'),
+                  ),
+                  TextButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(
+                        ClipboardData(text: res.toMarkdown(question: _input.text)),
+                      );
+                      toast(context, '已复制 Markdown 解析');
+                    },
+                    icon: const Icon(Icons.description_outlined, size: 16),
+                    label: const Text('导出 Markdown'),
+                  ),
+                ],
               ),
             ],
           ],
@@ -317,6 +610,30 @@ class _AnswerDialogState extends State<_AnswerDialog> {
           child: const Text('生成建议答案'),
         ),
       ],
+    );
+  }
+
+  Widget _confidenceBadge(AppPalette p, String level, String label) {
+    final color = switch (level) {
+      'high' => p.successColor,
+      'low' => p.errorColor,
+      _ => p.accent,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .13),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: .35)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
+      ),
     );
   }
 }

@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 
 import '../course_helper/utils/encrypt.dart';
+import '../services/ai_quiz_service.dart';
 import '../services/classroom_answer.dart';
 import 'models.dart';
 import 'store.dart';
@@ -1473,6 +1475,7 @@ class HeadlessRainClient {
   }
 
   /// 连接雨课堂课堂 WebSocket，监听题目解锁并自动生成/提交答案
+  /// 支持文字 + 对应 PPT 课件图像双保险解析（多协议 AiQuizService 或兼容旧 ClassroomAnswer）
   Future<void> watchLessonAndAnswer({
     required HelperAccount account,
     required String lessonId,
@@ -1482,6 +1485,8 @@ class HeadlessRainClient {
     void Function(AutoAnswerEvent event)? onEvent,
     Future<void>? cancelSignal,
     ClassroomAnswer? answerClient,
+    AiQuizConfig? aiQuizConfig,
+    AiQuizService? aiQuizService,
   }) async {
     final server = account.effectiveServer;
     final dio = await _dioForAccount(account, serverOverride: server);
@@ -1506,10 +1511,14 @@ class HeadlessRainClient {
     final llm =
         answerClient ?? (apiKey.trim().isNotEmpty ? ClassroomAnswer() : null);
     final shouldCloseLlm = answerClient == null && llm != null;
+    final quizSvc =
+        aiQuizService ?? (aiQuizConfig != null ? AiQuizService() : null);
+    final shouldCloseQuizSvc = aiQuizService == null && quizSvc != null;
 
     var cancelled = false;
     String? currentPresId;
     final Map<String, Map<String, dynamic>> problemCache = {};
+    final Map<String, String> problemSlideImageCache = {};
     final Set<String> handledProblems = {};
 
     cancelSignal?.then((_) {
@@ -1535,6 +1544,18 @@ class HeadlessRainClient {
             final pid = (prob['problemId'] ?? prob['id'] ?? '').toString();
             if (pid.isNotEmpty) {
               problemCache[pid] = Map<String, dynamic>.from(prob);
+              final imgUrl =
+                  (slide['cover'] ??
+                          slide['pic'] ??
+                          slide['thumbnail'] ??
+                          prob['pic'] ??
+                          '')
+                      .toString()
+                      .trim();
+              if (imgUrl.startsWith('http://') ||
+                  imgUrl.startsWith('https://')) {
+                problemSlideImageCache[pid] = imgUrl;
+              }
             }
           }
         }
@@ -1567,9 +1588,100 @@ class HeadlessRainClient {
       }
 
       final questionText = classroomProblemText(detail);
+      final problemType = detail['problemType'] as int? ?? 1;
+      final typeLabel = switch (problemType) {
+        1 => '单选题',
+        2 => '多选题',
+        3 => '投票题',
+        4 => '填空题',
+        5 => '主观题',
+        6 => '判断题',
+        _ => '',
+      };
+
+      // 同时拉取对应 PPT 课件图像，实现「题干文字 + 课件截图」双保险解析。
+      // 只有确实配置了 AI（或旧版 DashScope Key）时才下载图片，避免无 Key 时
+      // 每道题都白等一次最长 8 秒的图片请求。
+      Uint8List? slideBytes;
+      var slideMime = 'image/jpeg';
+      final slideImgUrl = problemSlideImageCache[problemId] ?? '';
+      final quizConfig = aiQuizConfig;
+      final effectiveQuizKey = quizConfig?.apiKey.trim().isNotEmpty == true
+          ? quizConfig!.apiKey.trim()
+          : apiKey.trim();
+      final quizReady =
+          quizSvc != null &&
+          quizConfig != null &&
+          (effectiveQuizKey.isNotEmpty ||
+              quizConfig.baseUrl.contains('localhost') ||
+              quizConfig.baseUrl.contains('127.0.0.1'));
+      final legacyReady = llm != null && apiKey.trim().isNotEmpty;
+      final wantVision = (quizReady && quizConfig.enableVision) || legacyReady;
+      if (wantVision && slideImgUrl.isNotEmpty) {
+        try {
+          final imgResp = await dio.get<List<int>>(
+            slideImgUrl,
+            options: Options(
+              responseType: ResponseType.bytes,
+              receiveTimeout: const Duration(seconds: 8),
+            ),
+          );
+          final rawBytes = imgResp.data;
+          if (rawBytes != null &&
+              rawBytes.isNotEmpty &&
+              rawBytes.length <= 6 * 1024 * 1024) {
+            slideBytes = Uint8List.fromList(rawBytes);
+            final ct = (imgResp.headers.value('content-type') ?? '')
+                .toLowerCase();
+            var headerMime = 'image/jpeg';
+            if (ct.contains('png')) {
+              headerMime = 'image/png';
+            } else if (ct.contains('webp')) {
+              headerMime = 'image/webp';
+            } else if (ct.contains('jpeg') || ct.contains('jpg')) {
+              headerMime = 'image/jpeg';
+            }
+            // HTTP 头不可靠（很多课件图片是 JPEG 但返回 octet-stream），
+            // 优先按文件头识别真实格式，避免把 JPEG 当成 PNG 发给模型。
+            slideMime = _sniffImageMime(slideBytes, headerMime);
+          }
+        } catch (_) {
+          slideBytes = null;
+        }
+      }
+
       var aiAnswer = '';
-      if (llm != null && apiKey.trim().isNotEmpty && questionText.isNotEmpty) {
-        aiAnswer = await llm.generate(apiKey: apiKey, input: questionText);
+      var answerSourceTag = '';
+      if (quizReady) {
+        final effectiveCfg =
+            quizConfig.apiKey.trim().isEmpty && apiKey.trim().isNotEmpty
+            ? quizConfig.copyWith(apiKey: apiKey.trim())
+            : quizConfig;
+        final res = await quizSvc.solve(
+          config: effectiveCfg,
+          typeName: typeLabel,
+          questionText: questionText,
+          imageBytes: slideBytes,
+          imageMime: slideMime,
+        );
+        if (res.ok) {
+          aiAnswer = res.suggested.isNotEmpty ? res.suggested : res.raw;
+          final parts = <String>[
+            if (res.usedImage) '文字+PPT识图' else '纯文字',
+            if (res.confidenceLabel.isNotEmpty) res.confidenceLabel,
+          ];
+          if (parts.isNotEmpty) answerSourceTag = '（${parts.join(' · ')}）';
+        }
+      } else if (llm != null &&
+          apiKey.trim().isNotEmpty &&
+          (questionText.isNotEmpty || slideBytes != null)) {
+        aiAnswer = await llm.generate(
+          apiKey: apiKey,
+          input: questionText,
+          png: slideBytes,
+          imageMime: slideMime,
+        );
+        if (slideBytes != null) answerSourceTag = '（文字+PPT识图）';
       }
 
       if (delay > Duration.zero) {
@@ -1577,11 +1689,12 @@ class HeadlessRainClient {
       }
       if (cancelled) return;
 
-      final problemType = detail['problemType'] as int? ?? 1;
       final parsedResult = _parseRainAnswer(problemType, aiAnswer);
 
       var submitted = false;
-      var msg = aiAnswer.isEmpty ? '未配置 API Key，仅记录题目' : '已生成答案草稿';
+      var msg = aiAnswer.isEmpty
+          ? '未配置 API Key，仅记录题目'
+          : '已生成答案草稿$answerSourceTag';
 
       if (autoSubmit && parsedResult != null) {
         final submitResp = await dio.post<dynamic>(
@@ -1668,6 +1781,7 @@ class HeadlessRainClient {
       await done.future;
     } finally {
       if (shouldCloseLlm) llm.close();
+      if (shouldCloseQuizSvc) quizSvc.close();
     }
   }
 
@@ -1700,5 +1814,34 @@ class HeadlessRainClient {
       default:
         return null;
     }
+  }
+
+  /// 按图片文件头识别 MIME，识别不出时保留 HTTP 头推断值。
+  static String _sniffImageMime(Uint8List bytes, String fallback) {
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return 'image/jpeg';
+    }
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'image/png';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    return fallback;
   }
 }

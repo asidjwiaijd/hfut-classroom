@@ -114,6 +114,7 @@ class ClassroomAnswer {
     required String apiKey,
     required String input,
     Uint8List? png,
+    String imageMime = 'image/png',
     CancelToken? cancelToken,
   }) async {
     if (apiKey.trim().isEmpty) throw StateError('请先在设置中填写 DashScope API Key。');
@@ -149,7 +150,8 @@ class ClassroomAnswer {
                   {
                     'type': 'image_url',
                     'image_url': {
-                      'url': 'data:image/png;base64,${base64Encode(png)}',
+                      'url':
+                          'data:${imageMime.isEmpty ? 'image/png' : imageMime};base64,${base64Encode(png)}',
                     },
                   },
                 {

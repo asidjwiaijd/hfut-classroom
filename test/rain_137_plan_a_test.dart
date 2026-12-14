@@ -3,8 +3,6 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hfut_live/classroom_core/auto_sign_engine.dart';
-import 'package:hfut_live/classroom_core/chaoxing_client.dart';
 import 'package:hfut_live/classroom_core/models.dart';
 import 'package:hfut_live/classroom_core/rain_client.dart';
 import 'package:hfut_live/classroom_core/store.dart';

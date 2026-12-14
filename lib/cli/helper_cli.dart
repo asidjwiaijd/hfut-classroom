@@ -9,6 +9,7 @@ import '../classroom_core/models.dart';
 import '../classroom_core/qr_sign_dispatcher.dart';
 import '../classroom_core/rain_client.dart';
 import '../classroom_core/store.dart';
+import '../services/ai_quiz_service.dart';
 import '../services/process_tools.dart';
 import 'cli.dart';
 
@@ -26,17 +27,20 @@ class HelperCli {
     HeadlessChaoxingClient? chaoxing,
     HeadlessRainClient? rain,
     QrSignDispatcher? dispatcher,
-  })  : helperStore = helperStore ?? HelperStore(context.store),
-        chaoxing = chaoxing ??
-            HeadlessChaoxingClient(helperStore ?? HelperStore(context.store)),
-        rain = rain ??
-            HeadlessRainClient(helperStore ?? HelperStore(context.store)),
-        dispatcher = dispatcher ??
-            QrSignDispatcher(
-              helperStore ?? HelperStore(context.store),
-              chaoxing: chaoxing,
-              rain: rain,
-            );
+  }) : helperStore = helperStore ?? HelperStore(context.store),
+       chaoxing =
+           chaoxing ??
+           HeadlessChaoxingClient(helperStore ?? HelperStore(context.store)),
+       rain =
+           rain ??
+           HeadlessRainClient(helperStore ?? HelperStore(context.store)),
+       dispatcher =
+           dispatcher ??
+           QrSignDispatcher(
+             helperStore ?? HelperStore(context.store),
+             chaoxing: chaoxing,
+             rain: rain,
+           );
 
   Future<dynamic> dispatch(String command) async {
     switch (command) {
@@ -70,27 +74,28 @@ class HelperCli {
   Map<String, dynamic> _sanitizedAccount(
     HelperAccount account, {
     bool active = false,
-  }) =>
-      {
-        'uid': account.uid,
-        'name': account.name,
-        'phone': _maskPhone(account.phone),
-        'school': account.school,
-        'platform': account.platform.name,
-        if (account.server != null) 'server': account.server!.name,
-        'status': account.status,
-        'active': active,
-      };
+  }) => {
+    'uid': account.uid,
+    'name': account.name,
+    'phone': _maskPhone(account.phone),
+    'school': account.school,
+    'platform': account.platform.name,
+    if (account.server != null) 'server': account.server!.name,
+    'status': account.status,
+    'active': active,
+  };
 
   Future<Map<String, dynamic>> _listAccounts() async {
     final accounts = await helperStore.loadAccounts();
     final activeCx = await helperStore.activeAccount(HelperPlatform.chaoxing);
-    final activeRc =
-        await helperStore.activeAccount(HelperPlatform.rainClassroom);
+    final activeRc = await helperStore.activeAccount(
+      HelperPlatform.rainClassroom,
+    );
     final items = accounts.map((a) {
-      final isActive = (a.platform == HelperPlatform.chaoxing &&
-              activeCx?.uid == a.uid) ||
-          (a.platform == HelperPlatform.rainClassroom && activeRc?.uid == a.uid);
+      final isActive =
+          (a.platform == HelperPlatform.chaoxing && activeCx?.uid == a.uid) ||
+          (a.platform == HelperPlatform.rainClassroom &&
+              activeRc?.uid == a.uid);
       return _sanitizedAccount(a, active: isActive);
     }).toList();
     return {'accounts': items, 'total': items.length};
@@ -99,8 +104,9 @@ class HelperCli {
   Future<Map<String, dynamic>> _removeAccount() async {
     final uid = requiredOption(context.args, 'uid');
     final platformArg = context.args['platform'] as String?;
-    final platform =
-        platformArg == null ? null : HelperPlatform.fromString(platformArg);
+    final platform = platformArg == null
+        ? null
+        : HelperPlatform.fromString(platformArg);
     await helperStore.removeAccount(uid, platform: platform);
     return {
       'removed': true,
@@ -110,16 +116,22 @@ class HelperCli {
   }
 
   Future<Map<String, dynamic>> _loginQr() async {
-    final platform =
-        HelperPlatform.fromString(requiredOption(context.args, 'platform'));
+    final platform = HelperPlatform.fromString(
+      requiredOption(context.args, 'platform'),
+    );
     final wait = context.args['wait'] == true;
-    final timeoutSec =
-        positiveOption(context.args, 'timeout', 180, maximum: 600);
+    final timeoutSec = positiveOption(
+      context.args,
+      'timeout',
+      180,
+      maximum: 600,
+    );
     final outputArg = context.args['output'] as String?;
 
     if (platform == HelperPlatform.chaoxing) {
       final session = await chaoxing.startQrLogin();
-      final qrPath = outputArg ??
+      final qrPath =
+          outputArg ??
           context.store.path('helper/chaoxing-qr-${session.sessionId}.png');
       await Directory(p.dirname(qrPath)).create(recursive: true);
       await File(qrPath).writeAsBytes(session.pngBytes, flush: true);
@@ -160,7 +172,8 @@ class HelperCli {
         session.qrImage.contains(',')) {
       final b64 = session.qrImage.split(',').last;
       final bytes = base64Decode(b64);
-      qrPath = outputArg ??
+      qrPath =
+          outputArg ??
           context.store.path('helper/rain-qr-${session.sessionId}.png');
       await Directory(p.dirname(qrPath)).create(recursive: true);
       await File(qrPath).writeAsBytes(bytes, flush: true);
@@ -201,18 +214,21 @@ class HelperCli {
   }
 
   Future<Map<String, dynamic>> _listCourses() async {
-    final platformArg =
-        (context.args['platform'] as String? ?? 'all').trim().toLowerCase();
+    final platformArg = (context.args['platform'] as String? ?? 'all')
+        .trim()
+        .toLowerCase();
     final includeCx = platformArg == 'all' || platformArg == 'chaoxing';
-    final includeRc = platformArg == 'all' ||
+    final includeRc =
+        platformArg == 'all' ||
         platformArg == 'rainclassroom' ||
         platformArg == 'rain';
 
     final courses = <Map<String, dynamic>>[];
 
     if (includeCx) {
-      final cxAccount =
-          await helperStore.activeAccount(HelperPlatform.chaoxing);
+      final cxAccount = await helperStore.activeAccount(
+        HelperPlatform.chaoxing,
+      );
       if (cxAccount != null) {
         final list = await chaoxing.courses(cxAccount);
         courses.addAll(list.map((c) => c.toJson()));
@@ -220,18 +236,21 @@ class HelperCli {
     }
 
     if (includeRc) {
-      final rcAccounts =
-          await helperStore.accountsFor(HelperPlatform.rainClassroom);
+      final rcAccounts = await helperStore.accountsFor(
+        HelperPlatform.rainClassroom,
+      );
       for (final account in rcAccounts) {
         final list = await rain.courses(account);
         final lessons = await rain.onLesson(account);
         final activeLessonByClassroom = <String, Map<String, dynamic>>{};
         for (final item in lessons) {
           if (item is Map) {
-            final classroomId = '${item['classroomId'] ?? item['classroom_id'] ?? ''}';
+            final classroomId =
+                '${item['classroomId'] ?? item['classroom_id'] ?? ''}';
             if (classroomId.isNotEmpty) {
-              activeLessonByClassroom[classroomId] =
-                  Map<String, dynamic>.from(item);
+              activeLessonByClassroom[classroomId] = Map<String, dynamic>.from(
+                item,
+              );
             }
           }
         }
@@ -240,7 +259,8 @@ class HelperCli {
           final active = activeLessonByClassroom[course.classId];
           json['onLesson'] = active != null;
           if (active != null) {
-            json['lessonId'] = '${active['lessonId'] ?? active['lesson_id'] ?? ''}';
+            json['lessonId'] =
+                '${active['lessonId'] ?? active['lesson_id'] ?? ''}';
           }
           courses.add(json);
         }
@@ -323,8 +343,12 @@ class HelperCli {
     final sessionId = requiredOption(context.args, 'session-id');
     final sourceId = context.args['source-id'] as String?;
     final interval = positiveOption(context.args, 'interval', 15, maximum: 600);
-    final duration =
-        positiveOption(context.args, 'duration', 3600, maximum: 28800);
+    final duration = positiveOption(
+      context.args,
+      'duration',
+      3600,
+      maximum: 28800,
+    );
     final autoSign = context.args['auto-sign'] == true;
     final allAccounts = context.args['all-accounts'] == true;
 
@@ -336,11 +360,7 @@ class HelperCli {
         ? streams.where((s) => context.sourceKey(s) == sourceId).firstOrNull
         : streams.where((s) => s.isPpt).firstOrNull ?? streams.firstOrNull;
     if (source == null) {
-      throw const CliFailure(
-        'stream_not_found',
-        '未找到可用的直播 PPT 通道。',
-        4,
-      );
+      throw const CliFailure('stream_not_found', '未找到可用的直播 PPT 通道。', 4);
     }
 
     final settings = await context.store.settings();
@@ -422,15 +442,28 @@ class HelperCli {
   }
 
   Future<Map<String, dynamic>> _autoAnswer() async {
-    final platform =
-        HelperPlatform.fromString(requiredOption(context.args, 'platform'));
+    final platform = HelperPlatform.fromString(
+      requiredOption(context.args, 'platform'),
+    );
     final delaySec = positiveOption(context.args, 'delay', 15, maximum: 600);
-    final duration =
-        positiveOption(context.args, 'duration', 3600, maximum: 28800);
+    final duration = positiveOption(
+      context.args,
+      'duration',
+      3600,
+      maximum: 28800,
+    );
     final autoSubmit = context.args['auto-submit'] == true;
 
-    final apiKey = (Platform.environment['DASHSCOPE_API_KEY'] ?? '').trim().isNotEmpty
-        ? Platform.environment['DASHSCOPE_API_KEY']!.trim()
+    final savedAiKey = (await context.store.secret('ai_quiz_api_key')).trim();
+    final savedConfig = AiQuizConfig.fromJson(
+      await context.store.read('ai_quiz_config.json', shared: true),
+      apiKey: savedAiKey,
+    );
+    final envKey = (Platform.environment['DASHSCOPE_API_KEY'] ?? '').trim();
+    final apiKey = envKey.isNotEmpty
+        ? envKey
+        : savedAiKey.isNotEmpty
+        ? savedAiKey
         : await context.store.secret('dashscope_key');
     if (apiKey.isEmpty) {
       throw const CliFailure(
@@ -442,8 +475,9 @@ class HelperCli {
 
     if (platform == HelperPlatform.rainClassroom) {
       final lessonId = requiredOption(context.args, 'lesson-id');
-      final account =
-          await helperStore.activeAccount(HelperPlatform.rainClassroom);
+      final account = await helperStore.activeAccount(
+        HelperPlatform.rainClassroom,
+      );
       if (account == null) {
         throw const CliFailure(
           'authentication_required',
@@ -459,6 +493,7 @@ class HelperCli {
         autoSubmit: autoSubmit,
         delay: Duration(seconds: delaySec),
         cancelSignal: Future<void>.delayed(Duration(seconds: duration)),
+        aiQuizConfig: savedConfig.copyWith(apiKey: apiKey),
         onEvent: (event) => events.add(event.toJson()),
       );
       return {

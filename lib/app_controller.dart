@@ -24,6 +24,7 @@ import 'course_helper/session/account.dart';
 import 'course_helper/session/cookie.dart';
 import 'course_helper/utils/storage.dart';
 import 'relay/tunnel_manager.dart';
+import 'services/ai_quiz_service.dart';
 import 'services/desktop_host_service.dart';
 import 'services/hfut_api.dart';
 import 'services/jw_service.dart';
@@ -73,6 +74,7 @@ class AppController extends ChangeNotifier {
   late final HelperStore _localHelperStore = HelperStore(_localAgentStore);
   late final AutoSignEngine localAutoSign;
   late final JwService jw;
+  AiQuizConfig aiQuizConfig = const AiQuizConfig();
   bool get autoSignViaRelay =>
       settings.usingRelay && connected && !settings.autoSignLocal;
   bool _scheduledScan = false;
@@ -195,6 +197,14 @@ class AppController extends ChangeNotifier {
     await jw.loadCache();
     jw.loadSavedPassword(await storage.secret('jw_password'));
     jw.startKeepAlive();
+    final savedQuizKey = await storage.secret('ai_quiz_api_key');
+    final fallbackKey = savedQuizKey.isNotEmpty
+        ? savedQuizKey
+        : await storage.secret('dashscope_key');
+    aiQuizConfig = AiQuizConfig.fromJson(
+      await storage.readJson('ai_quiz_config.json'),
+      apiKey: fallbackKey,
+    );
     api.setRelayAccessKey(await storage.secret('relay_access_key'));
     username = await storage.secret('username');
     automaticLogin = await storage.secret('auto_login') != 'disabled';
@@ -411,6 +421,13 @@ class AppController extends ChangeNotifier {
     if (password.isNotEmpty) {
       await storage.setSecret('jw_password', password);
     }
+  }
+
+  Future<void> saveAiQuizConfig(AiQuizConfig config) async {
+    aiQuizConfig = config;
+    await storage.writeJson('ai_quiz_config.json', config.toJson());
+    await storage.setSecret('ai_quiz_api_key', config.apiKey.trim());
+    _notify();
   }
 
   Future<void> _initAgentScheduler() async {
