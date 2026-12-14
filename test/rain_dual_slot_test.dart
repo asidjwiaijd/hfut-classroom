@@ -273,9 +273,22 @@ void main() {
       expect(joined.status, 'joined');
       expect(joined.completed, isFalse);
 
+      // 服务端只回 msg:'success' 也代表签到成功，不能落到 joined
+      checkinCode = 0;
+      checkinMsg = 'success';
+      rollcallData = const {};
+      final successChecked = await client.signinFull(
+        account,
+        lessonId: 'L1',
+        classroomId: 'C1',
+      );
+      expect(successChecked.status, 'checked');
+      expect(successChecked.completed, isTrue);
+
       // 4) rollcall 有活动 + 服务端下发中心点位置签到 -> source=27 自动提交并返回 checked
       rollcallData = {'roll1': 1};
       locationNeed = true;
+      checkinMsg = 'OK';
       final checked = await client.signinFull(
         account,
         lessonId: 'L1',
