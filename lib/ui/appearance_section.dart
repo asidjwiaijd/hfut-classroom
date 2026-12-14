@@ -45,9 +45,74 @@ class _AppearanceSectionState extends State<AppearanceSection> {
   Widget build(BuildContext context) {
     final value = app.appearance;
     final palette = context.palette;
+    final isHfutone = value.background == AppBackground.hfutonePaper &&
+        value.accent == AppAccent.terracotta &&
+        value.customAccent == null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xfff7f4ed),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isHfutone
+                  ? const Color(0xffcc785c)
+                  : const Color(0xffeceae4),
+              width: isHfutone ? 1.4 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: const [
+                  CircleAvatar(radius: 7, backgroundColor: Color(0xfff7f4ed)),
+                  SizedBox(width: 4),
+                  CircleAvatar(radius: 7, backgroundColor: Color(0xffcc785c)),
+                  SizedBox(width: 4),
+                  CircleAvatar(radius: 7, backgroundColor: Color(0xff1c1c1c)),
+                ],
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'HFUTone 暖纸面主题预设',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xff1c1c1c),
+                      ),
+                    ),
+                    Text(
+                      '暖纸画布 #F7F4ED · 柔和卡片 #FCFBF8 · 赤陶强调色',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: Color(0xff6e6a63),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              FilledButton.tonal(
+                onPressed: () => guarded(
+                  context,
+                  () => app.setAppearance(
+                    AppearanceSettings.hfutonePreset.copyWith(
+                      courseColors: value.courseColors,
+                    ),
+                  ),
+                ),
+                child: Text(isHfutone ? '已应用' : '一键应用'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
         const Text(
           '明暗模式',
           style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),

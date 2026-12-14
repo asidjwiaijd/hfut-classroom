@@ -27,6 +27,23 @@ class HelperStore {
         : store.path('helper-cookies-$safe.json');
   }
 
+  /// 雨课堂 1.3.7 设备 uuid：首次生成后落盘，跨进程/重启长期复用。
+  String get deviceUuid {
+    final file = File(store.path('helper-device-uuid.txt'));
+    try {
+      if (file.existsSync()) {
+        final saved = file.readAsStringSync().trim();
+        if (saved.isNotEmpty) return saved;
+      }
+    } catch (_) {}
+    final created = nonce();
+    try {
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(created, flush: true);
+    } catch (_) {}
+    return created;
+  }
+
   Future<bool> hasSlotCookies(String uid, CookieSlot slot) async {
     final file = File(cookieFilePath(uid, slot: slot));
     if (!await file.exists()) return false;

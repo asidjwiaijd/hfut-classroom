@@ -19,6 +19,7 @@ import '../classroom_core/webhook_notifier.dart';
 import '../cli/store.dart';
 import '../models/academic_course.dart';
 import '../models/course.dart';
+import '../services/ai_quiz_service.dart';
 import '../services/asr.dart';
 import '../services/classroom_answer.dart';
 import '../services/hfut_api.dart';
@@ -64,6 +65,19 @@ class RelayServer {
       await sealedSecrets.write(key, value);
     }
   }
+
+  /// 读取客户端保存的随堂题 AI 配置；旧版只有 dashscope_key 时也能继续工作。
+  Future<AiQuizConfig> _loadAiQuizConfig() async {
+    final ownKey = (await readSecret('ai_quiz_api_key')).trim();
+    final fallbackKey = ownKey.isNotEmpty
+        ? ownKey
+        : (await readSecret('dashscope_key')).trim();
+    return AiQuizConfig.fromJson(
+      await store.read('ai_quiz_config.json', shared: true),
+      apiKey: fallbackKey,
+    );
+  }
+
   final Map<String, String>? _agentEnvironment;
   final RelayMedia media;
   final _devices = <String>{};
@@ -1885,7 +1899,12 @@ class RelayServer {
     final durationSec = (job['durationSec'] as int? ?? 5400).clamp(30, 14400);
     final autoSubmit = job['autoSubmit'] == true;
     final apiKey = await readSecret('dashscope_key');
-    if (apiKey.trim().isEmpty) {
+    final aiQuizConfig = await _loadAiQuizConfig();
+    final localAi = aiQuizConfig.baseUrl.contains('localhost') ||
+        aiQuizConfig.baseUrl.contains('127.0.0.1');
+    if (apiKey.trim().isEmpty &&
+        aiQuizConfig.apiKey.trim().isEmpty &&
+        !localAi) {
       throw StateError('中继端未配置 dashscope_key');
     }
 
@@ -1922,6 +1941,7 @@ class RelayServer {
           autoSubmit: autoSubmit,
           delay: Duration(seconds: delaySec),
           cancelSignal: stop.future,
+          aiQuizConfig: aiQuizConfig,
           onEvent: (event) {
             events.add(event.toJson());
             job['result'] = snapshot();
@@ -2771,8 +2791,7 @@ class RelayServer {
         final outcome = await liveQr.watch(
           activeId: activeId,
           stream: stream!,
-          sign: (text) =>
-              chaoxing.signInByQrUrl(text, accounts: [account]),
+          sign: (text) => chaoxing.signInByQrUrl(text, accounts: [account]),
         );
         if (outcome == null || outcome.status == 'cancelled') return;
         await autoSign.recordExternalResult(

@@ -16,6 +16,13 @@ void main() {
     expect(value.accent, AppAccent.graphite);
   });
 
+  test('HFUTone warm paper preset keeps terracotta accent and paper background', () {
+    const preset = AppearanceSettings.hfutonePreset;
+    expect(preset.mode, ThemeMode.light);
+    expect(preset.accent, AppAccent.terracotta);
+    expect(preset.background, AppBackground.hfutonePaper);
+  });
+
   test(
     'appearance choices survive a real restart and calendar/library filters stay separate',
     () async {
