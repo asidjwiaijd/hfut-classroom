@@ -48,10 +48,8 @@ class _FakeMsyncClient extends EasemobMsyncClient {
   bool started = false;
   bool stopped = false;
 
-  _FakeMsyncClient(
-    this._emit, {
-    bool connected = true,
-  }) : _fakeConnected = connected;
+  _FakeMsyncClient(this._emit, {bool connected = true})
+    : _fakeConnected = connected;
 
   @override
   bool get connected => _fakeConnected;
@@ -117,7 +115,10 @@ void main() {
             });
           }
           if (uri.contains('/v2/apis/sign/getAttendInfo')) {
-            return _jsonBody({'result': 1, 'data': {'status': 0}});
+            return _jsonBody({
+              'result': 1,
+              'data': {'status': 0},
+            });
           }
           if (uri.contains('/pptSign/stuSignajax')) {
             signCalls++;
@@ -148,14 +149,15 @@ void main() {
           fakeIm = _FakeMsyncClient(onEvents, connected: imOnline);
           return fakeIm!;
         },
-        onAlert: ({
-          required String title,
-          required String body,
-          required String level,
-          required Map<String, dynamic> meta,
-        }) {
-          alerts.add(title);
-        },
+        onAlert:
+            ({
+              required String title,
+              required String body,
+              required String level,
+              required Map<String, dynamic> meta,
+            }) {
+              alerts.add(title);
+            },
       );
 
       await engine.updateConfig(
@@ -234,10 +236,7 @@ void main() {
       await engine.onImActivities(acc, const [patternEv], realtime: false);
       await engine.onImActivities(acc, const [patternEv], realtime: false);
 
-      expect(
-        engine.events.where((e) => e.activeId == 'act_pattern').length,
-        1,
-      );
+      expect(engine.events.where((e) => e.activeId == 'act_pattern').length, 1);
       expect(alerts.where((t) => t.contains('需人工干预')).length, 1);
       await Future<void>.delayed(Duration.zero);
       expect(webhookRequests.length, 2); // 1 次 signed + 1 次 need_action
@@ -283,14 +282,15 @@ void main() {
         chaoxing: HeadlessChaoxingClient(helperStore, dio: dio),
         rain: HeadlessRainClient(helperStore, dio: dio),
         healthAlertAfter: Duration.zero,
-        onAlert: ({
-          required String title,
-          required String body,
-          required String level,
-          required Map<String, dynamic> meta,
-        }) {
-          alerts.add('$title|$body');
-        },
+        onAlert:
+            ({
+              required String title,
+              required String body,
+              required String level,
+              required Map<String, dynamic> meta,
+            }) {
+              alerts.add('$title|$body');
+            },
       );
       await engine.load();
 
@@ -313,7 +313,10 @@ void main() {
       await engine.pollRainOnce();
       final after = engine.statusPayload()['health'] as Map;
       expect(((after['cx']['accounts'] as Map)['cx_exp'] as Map)['ok'], isTrue);
-      expect(((after['rain']['accounts'] as Map)['rc_exp'] as Map)['ok'], isTrue);
+      expect(
+        ((after['rain']['accounts'] as Map)['rc_exp'] as Map)['ok'],
+        isTrue,
+      );
       expect(alerts.length, 2);
     });
 
@@ -339,18 +342,17 @@ void main() {
         helperStore: helperStore,
         chaoxing: HeadlessChaoxingClient(helperStore, dio: dio),
         rain: HeadlessRainClient(helperStore, dio: dio),
-        onAlert: ({
-          required String title,
-          required String body,
-          required String level,
-          required Map<String, dynamic> meta,
-        }) {
-          alerts.add(title);
-        },
+        onAlert:
+            ({
+              required String title,
+              required String body,
+              required String level,
+              required Map<String, dynamic> meta,
+            }) {
+              alerts.add(title);
+            },
       );
-      await helperStore.store.write('auto-sign-config.json', {
-        'enabled': true,
-      });
+      await helperStore.store.write('auto-sign-config.json', {'enabled': true});
       const ev = EasemobActivityEvent(
         activeId: 'act_restart',
         courseId: 'c_9',
@@ -393,23 +395,25 @@ void main() {
         helperStore: helperStore,
         chaoxing: HeadlessChaoxingClient(helperStore, dio: dio),
         rain: HeadlessRainClient(helperStore, dio: dio),
-        onQrNeeded: ({
-          required HelperAccount account,
-          required String activeId,
-          required String courseId,
-          required String label,
-        }) async {
-          hooks.add('${account.uid}:$activeId:$label');
-          return true;
-        },
-        onAlert: ({
-          required String title,
-          required String body,
-          required String level,
-          required Map<String, dynamic> meta,
-        }) {
-          alerts.add('$title|$body');
-        },
+        onQrNeeded:
+            ({
+              required HelperAccount account,
+              required String activeId,
+              required String courseId,
+              required String label,
+            }) async {
+              hooks.add('${account.uid}:$activeId:$label');
+              return true;
+            },
+        onAlert:
+            ({
+              required String title,
+              required String body,
+              required String level,
+              required Map<String, dynamic> meta,
+            }) {
+              alerts.add('$title|$body');
+            },
       );
       await helperStore.store.write('auto-sign-config.json', {'enabled': true});
       const ev = EasemobActivityEvent(
@@ -467,7 +471,10 @@ void main() {
             });
           }
           if (uri.contains('/v2/apis/sign/getAttendInfo')) {
-            return _jsonBody({'result': 1, 'data': {'status': 0}});
+            return _jsonBody({
+              'result': 1,
+              'data': {'status': 0},
+            });
           }
           if (uri.contains('passport2-api.chaoxing.com/api/getUserFaceid')) {
             return _jsonBody({
@@ -476,10 +483,7 @@ void main() {
             });
           }
           if (uri.contains('/pptSign/check-face-result')) {
-            return _jsonBody({
-              'status': 1,
-              'enc': 'enc_face_abc',
-            });
+            return _jsonBody({'status': 1, 'enc': 'enc_face_abc'});
           }
           if (uri.contains('/pptSign/stuSignajax')) {
             final rawData = options.data;
@@ -497,7 +501,10 @@ void main() {
         });
 
       final client = HeadlessChaoxingClient(helperStore, dio: dio);
-      final outcome = await client.signActivity(account, activeId: 'act_face_1');
+      final outcome = await client.signActivity(
+        account,
+        activeId: 'act_face_1',
+      );
       expect(outcome.ok, isTrue);
       expect(requests.length, 2);
       expect(requests[0]['currentFaceId'], 'face_obj_999');
@@ -549,7 +556,8 @@ void main() {
         '/v1/pair/$pairId',
         data: {'verifier': pData['verifier']},
       );
-      final token = (claim.data!['data'] as Map<String, dynamic>)['token'] as String;
+      final token =
+          (claim.data!['data'] as Map<String, dynamic>)['token'] as String;
       final auth = Options(headers: {'Authorization': 'Bearer $token'});
 
       // 未鉴权 -> 401
@@ -590,6 +598,63 @@ void main() {
       );
       expect(clr.statusCode, 200);
       expect(clr.data!['data']['events'], isEmpty);
+    });
+  });
+
+  group('AutoSignEngine 夜间休眠与学习通频控', () {
+    test('403 只在 HTTP 状态码命中时限流，错误文本里的 403 不触发冷却', () async {
+      final tempDir = await Directory.systemTemp.createTemp('auto_sign_guard_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final agentStore = AgentStore(tempDir.path);
+      await agentStore.initialize();
+      final helperStore = HelperStore(agentStore);
+
+      expect(
+        AutoSignEngine.isNightSleepWindow(DateTime(2026, 12, 14, 2, 0)),
+        isTrue,
+      );
+      expect(
+        AutoSignEngine.isNightSleepWindow(DateTime(2026, 12, 14, 8, 0)),
+        isFalse,
+      );
+      expect(
+        AutoSignEngine.isChaoxingRateLimitError('DioException: HTTP 403 访问频繁'),
+        isTrue,
+      );
+      expect(
+        AutoSignEngine.isChaoxingRateLimitError('SocketException: timeout'),
+        isFalse,
+      );
+      expect(
+        AutoSignEngine.isChaoxingRateLimitError(
+          StateError('GET https://example.com/course/403 failed'),
+        ),
+        isFalse,
+      );
+
+      final cxAcc = HelperAccount(
+        uid: 'cx_1',
+        name: '学习通测试',
+        platform: HelperPlatform.chaoxing,
+      );
+      await helperStore.saveAccount(cxAcc);
+      var callCount = 0;
+      final dio = Dio()
+        ..httpClientAdapter = _StubAdapter((opts) async {
+          callCount++;
+          return _jsonBody({'msg': '访问频繁'}, status: 403);
+        });
+      final engine = AutoSignEngine(
+        helperStore: helperStore,
+        chaoxing: HeadlessChaoxingClient(helperStore, dio: dio),
+        rain: HeadlessRainClient(helperStore, dio: dio),
+      );
+      await engine.pollChaoxingOnce(trigger: 'poll');
+      expect(engine.chaoxingBlockedUntil('cx_1'), isNotNull);
+      final afterFirst = callCount;
+      // 冷却期间自动轮询静默跳过，不再打学习通接口
+      await engine.pollChaoxingOnce(trigger: 'poll');
+      expect(callCount, afterFirst);
     });
   });
 }

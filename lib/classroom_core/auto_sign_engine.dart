@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:dio/dio.dart';
+
 import '../cli/store.dart';
 import 'chaoxing_client.dart';
 import 'chaoxing_location.dart';
@@ -34,6 +36,9 @@ class AutoSignConfig {
   final String txMapKey;
   final String amapKey;
 
+  /// 深夜静默休眠（00:30~06:30 暂停后台轮询，手动触发与实时 IM 不受限）
+  final bool nightSleep;
+
   const AutoSignConfig({
     this.enabled = false,
     this.chaoxingEnabled = true,
@@ -51,6 +56,7 @@ class AutoSignConfig {
     this.rainSignMode = 'both',
     this.txMapKey = '',
     this.amapKey = '',
+    this.nightSleep = true,
   });
 
   int get clampedPollInterval => pollIntervalSec.clamp(60, 600);
@@ -79,6 +85,7 @@ class AutoSignConfig {
     String? rainSignMode,
     String? txMapKey,
     String? amapKey,
+    bool? nightSleep,
   }) {
     return AutoSignConfig(
       enabled: enabled ?? this.enabled,
@@ -101,6 +108,7 @@ class AutoSignConfig {
       rainSignMode: rainSignMode ?? this.rainSignMode,
       txMapKey: txMapKey ?? this.txMapKey,
       amapKey: amapKey ?? this.amapKey,
+      nightSleep: nightSleep ?? this.nightSleep,
     );
   }
 
@@ -122,6 +130,7 @@ class AutoSignConfig {
     'rainSignMode': normalizedRainMode,
     'txMapKey': txMapKey,
     'amapKey': amapKey,
+    'nightSleep': nightSleep,
   };
 
   factory AutoSignConfig.fromJson(Object? raw) {
@@ -145,11 +154,8 @@ class AutoSignConfig {
       rainEnabled: map['rainEnabled'] is bool
           ? map['rainEnabled'] as bool
           : true,
-      pollIntervalSec:
-          (int.tryParse('${map['pollIntervalSec'] ?? 180}') ?? 180).clamp(
-            60,
-            600,
-          ),
+      pollIntervalSec: (int.tryParse('${map['pollIntervalSec'] ?? 180}') ?? 180)
+          .clamp(60, 600),
       scanInactiveCourses: map['scanInactiveCourses'] is bool
           ? map['scanInactiveCourses'] as bool
           : true,
@@ -168,6 +174,7 @@ class AutoSignConfig {
       rainSignMode: (map['rainSignMode'] ?? 'both').toString(),
       txMapKey: (map['txMapKey'] ?? '').toString(),
       amapKey: (map['amapKey'] ?? '').toString(),
+      nightSleep: map['nightSleep'] is bool ? map['nightSleep'] as bool : true,
     );
   }
 }
@@ -257,20 +264,22 @@ class _PollHealth {
   };
 }
 
-typedef AutoSignAlertCallback = FutureOr<void> Function({
-  required String title,
-  required String body,
-  required String level,
-  required Map<String, dynamic> meta,
-});
+typedef AutoSignAlertCallback =
+    FutureOr<void> Function({
+      required String title,
+      required String body,
+      required String level,
+      required Map<String, dynamic> meta,
+    });
 
 /// 学习通二维码签到需要现场扫码时的回调：返回 true 表示已开始从直播画面识别
-typedef AutoSignQrNeededCallback = Future<bool> Function({
-  required HelperAccount account,
-  required String activeId,
-  required String courseId,
-  required String label,
-});
+typedef AutoSignQrNeededCallback =
+    Future<bool> Function({
+      required HelperAccount account,
+      required String activeId,
+      required String courseId,
+      required String label,
+    });
 
 /// 学习通（环信 MSYNC 事件驱动秒签 + 离线收紧兜底轮询）与雨课堂（后台轮询 + App 免扫 + 位置提交）统一自动签到引擎。
 /// 100% 纯 Dart，同时驱动客户端本地守护与无头中继 24 小时挂机。
@@ -284,8 +293,30 @@ class AutoSignEngine {
   static const List<int> retryBackoffSec = [60, 180, 600];
   static const Duration rainPollBase = Duration(seconds: 30);
   static const Duration rainJoinedCooldown = Duration(seconds: 45);
+  static const Duration cxBlockCooldown = Duration(minutes: 15);
   static const int offlineFallbackPollSec = 45;
 
+  /// 判断当前时刻是否处于深夜休眠窗口（00:30 ~ 06:30）
+  static bool isNightSleepWindow(DateTime now) {
+    final mins = now.hour * 60 + now.minute;
+    return mins >= 30 && mins < 390;
+  }
+
+  /// 识别学习通限流 / 临时封禁特征，避免继续高频请求触发更久封禁
+  static bool isChaoxingRateLimitError(Object? error) {
+    if (error is DioException) {
+      final status = error.response?.statusCode;
+      if (status == 403 || status == 429) return true;
+    }
+    final text = '$error'.toLowerCase();
+    return text.contains('访问频繁') ||
+        text.contains('操作过于频繁') ||
+        text.contains('请求频率') ||
+        text.contains('系统繁忙') ||
+        text.contains('被限制') ||
+        text.contains('风控') ||
+        text.contains('forbidden');
+  }
 
   final HelperStore helperStore;
   final HeadlessChaoxingClient chaoxing;
@@ -295,7 +326,8 @@ class AutoSignEngine {
   final EasemobMsyncClient Function(
     HelperAccount account,
     void Function(List<EasemobActivityEvent> events, bool realtime) onEvents,
-  )? msyncFactory;
+  )?
+  msyncFactory;
   final AutoSignAlertCallback? onAlert;
   final void Function()? onStateChanged;
 
@@ -314,6 +346,7 @@ class AutoSignEngine {
   final Map<String, _PollHealth> _health = {};
   final Map<String, _ActivityTrack> _tracks = {};
   final Map<String, DateTime> _probeCooldowns = {};
+  final Map<String, DateTime> _cxBlockedUntil = {};
   final Map<String, EasemobMsyncClient> _imClients = {};
   final math.Random _rng = math.Random();
 
@@ -344,8 +377,29 @@ class AutoSignEngine {
   List<AutoSignEvent> get events => List.unmodifiable(_events);
   Map<String, EasemobMsyncClient> get imClients => Map.unmodifiable(_imClients);
 
-  int get needActionCount =>
-      _events.where((e) => e.status == 'need_action').length;
+  /// 仅统计 12 小时内且尚未签到的待人工干预数，避免重启后残留幽灵红点
+  int get needActionCount {
+    final cutoff = DateTime.now().subtract(const Duration(hours: 12));
+    return _events.where((e) {
+      if (e.status != 'need_action') return false;
+      if (e.time.isBefore(cutoff)) return false;
+      final key = e.platform == 'rain'
+          ? '${e.accountUid}:rain:${e.activeId}'
+          : '${e.accountUid}:${e.activeId}';
+      return !_localSignedMs.containsKey(key);
+    }).length;
+  }
+
+  /// 指定学习通账号当前是否处于风控冷却期
+  DateTime? chaoxingBlockedUntil(String uid, {DateTime? now}) {
+    final until = _cxBlockedUntil[uid];
+    if (until == null) return null;
+    if ((now ?? DateTime.now()).isAfter(until)) {
+      _cxBlockedUntil.remove(uid);
+      return null;
+    }
+    return until;
+  }
 
   /// 是否至少有一个含 IM 凭据的学习通账号且其长连接已离线
   bool get hasOfflineImClient {
@@ -542,6 +596,9 @@ class AutoSignEngine {
   Future<void> _tick({bool forceInitial = false}) async {
     if (!_running || !_config.enabled) return;
     final now = DateTime.now();
+    if (!forceInitial && _config.nightSleep && isNightSleepWindow(now)) {
+      return;
+    }
 
     if (_config.chaoxingEnabled) {
       final intervalSec = effectiveChaoxingPollSeconds();
@@ -611,6 +668,10 @@ class AutoSignEngine {
     try {
       final accounts = await helperStore.accountsFor(HelperPlatform.chaoxing);
       for (final account in accounts) {
+        final blockedUntil = chaoxingBlockedUntil(account.uid);
+        if (blockedUntil != null && trigger != 'manual') {
+          continue;
+        }
         List<HelperCourse> courses;
         try {
           courses = await chaoxing.courses(
@@ -618,12 +679,17 @@ class AutoSignEngine {
             includeInactive: _config.scanInactiveCourses,
             strict: true,
           );
+          _cxBlockedUntil.remove(account.uid);
         } catch (e) {
+          if (isChaoxingRateLimitError(e)) {
+            _cxBlockedUntil[account.uid] = DateTime.now().add(cxBlockCooldown);
+          }
           await _reportHealth('cx', account, error: _errorText(e));
           continue;
         }
         var failedCourses = 0;
         Object? lastCourseError;
+        var hitRateLimit = false;
         for (final course in courses) {
           List<HelperActivity> acts;
           try {
@@ -636,6 +702,13 @@ class AutoSignEngine {
           } catch (e) {
             failedCourses++;
             lastCourseError = e;
+            if (isChaoxingRateLimitError(e)) {
+              _cxBlockedUntil[account.uid] = DateTime.now().add(
+                cxBlockCooldown,
+              );
+              hitRateLimit = true;
+              break;
+            }
             continue;
           }
           for (final act in acts) {
@@ -658,9 +731,11 @@ class AutoSignEngine {
         await _reportHealth(
           'cx',
           account,
-          error: courses.isNotEmpty && failedCourses == courses.length
-              ? '全部课程的活动列表拉取失败：${_errorText(lastCourseError)}'
-              : null,
+          error: hitRateLimit
+              ? '触发学习通频控，已静默退避 15 分钟：${_errorText(lastCourseError)}'
+              : (courses.isNotEmpty && failedCourses == courses.length
+                    ? '全部课程的活动列表拉取失败：${_errorText(lastCourseError)}'
+                    : null),
         );
       }
     } finally {
@@ -787,10 +862,7 @@ class AutoSignEngine {
     }
 
     track.attempts++;
-    final backoffIdx = math.min(
-      track.attempts - 1,
-      retryBackoffSec.length - 1,
-    );
+    final backoffIdx = math.min(track.attempts - 1, retryBackoffSec.length - 1);
     track.nextTryAt = now.add(Duration(seconds: retryBackoffSec[backoffIdx]));
     await _recordEvent(
       platform: 'cx',
@@ -850,8 +922,8 @@ class AutoSignEngine {
             continue;
           }
 
-          final fallback = _config.primaryLocation != null &&
-                  _config.primaryLocation!.valid
+          final fallback =
+              _config.primaryLocation != null && _config.primaryLocation!.valid
               ? (
                   lat: _config.primaryLocation!.lat,
                   lng: _config.primaryLocation!.lng,
@@ -1030,7 +1102,8 @@ class AutoSignEngine {
   Map<String, dynamic> _healthPayload(String platform, DateTime? lastPollAt) {
     final prefix = '$platform:';
     return {
-      if (lastPollAt != null) 'lastPollAt': lastPollAt.toUtc().toIso8601String(),
+      if (lastPollAt != null)
+        'lastPollAt': lastPollAt.toUtc().toIso8601String(),
       'accounts': {
         for (final e in _health.entries)
           if (e.key.startsWith(prefix))
@@ -1096,7 +1169,8 @@ class AutoSignEngine {
         } catch (_) {}
       }
 
-      final sendHook = _config.webhookUrl.trim().isNotEmpty &&
+      final sendHook =
+          _config.webhookUrl.trim().isNotEmpty &&
           ((isSuccess && _config.webhookOnSuccess) ||
               (isNeedAction && _config.webhookOnNeedAction));
       if (sendHook) {
@@ -1119,6 +1193,11 @@ class AutoSignEngine {
     'allImConnected': allImConnected,
     'effectiveChaoxingPollSec': effectiveChaoxingPollSeconds(),
     'needActionCount': needActionCount,
+    'cxBlockedUntil': {
+      for (final e in _cxBlockedUntil.entries)
+        if (e.value.isAfter(DateTime.now()))
+          e.key: e.value.toUtc().toIso8601String(),
+    },
     'imClients': _imClients.map(
       (uid, client) => MapEntry(uid, client.statusPayload()),
     ),
