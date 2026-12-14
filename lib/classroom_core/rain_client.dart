@@ -201,10 +201,10 @@ class HeadlessRainClient {
   final String _deviceUuid;
 
   HeadlessRainClient(this.store, {Dio? dio, String? deviceUuid})
-    : _baseDio = dio,
-      _deviceUuid = (deviceUuid != null && deviceUuid.trim().isNotEmpty)
-          ? deviceUuid.trim()
-          : EncryptionUtil.getUniqueId();
+      : _baseDio = dio,
+        _deviceUuid = (deviceUuid != null && deviceUuid.trim().isNotEmpty)
+            ? deviceUuid.trim()
+            : store.deviceUuid;
 
   Dio _createDio(
     RainServer server,
@@ -852,15 +852,28 @@ class HeadlessRainClient {
     }
 
     // 没有 ticket 时，verify 只证明二维码本身有效，绝不能据此判定签到成功。
-    // 必须实际调用 checkin 并检查结果；拿不到 lessonId 就直接失败，避免假签到。
+    // 必须实际调用 checkin 并检查结果；拿不到 lessonId 时允许回退旧 scan 链路，
+    // 不能标记 ticketChecked，否则会堵死本来可用的 /app/scan。
     final verifyBearer = verifyResp.headers.value('set-auth') ?? '';
     final verifyLessonToken = (body?['data']?['lessonToken'] ?? '').toString();
+    if (lid.isEmpty && allowLidFetch) {
+      try {
+        final scanResp = await dio.post<dynamic>(
+          '/api/v3/app/scan',
+          data: {'url': text},
+        );
+        final scanBody = _asJsonMap(scanResp.data);
+        if (scanBody?['code'] == 0) {
+          lid = (scanBody?['data']?['value'] ?? '').toString().trim();
+        }
+      } catch (_) {}
+    }
     if (lid.isEmpty) {
       return RainQrVerifyResult(
         ok: false,
         code: -1,
         msg: 'verify succeeded without ticket or lessonId',
-        ticketChecked: true,
+        ticketChecked: false,
         raw: raw,
       );
     }
@@ -1353,8 +1366,10 @@ class HeadlessRainClient {
         s.toUpperCase().contains('ALREADY') ||
         s.contains('已签到') ||
         s.contains('请勿重复');
-    bool isCheckinSuccessMsg(String s) =>
-        s.contains('签到成功') || s.toLowerCase().contains('success');
+    bool isCheckinSuccessMsg(String s) {
+      final lower = s.trim().toLowerCase();
+      return s.contains('签到成功') || lower == 'success';
+    }
 
     if (code == 0) {
       if (isCheckinSuccessMsg(msg)) {
@@ -1616,7 +1631,7 @@ class HeadlessRainClient {
               quizConfig.baseUrl.contains('localhost') ||
               quizConfig.baseUrl.contains('127.0.0.1'));
       final legacyReady = llm != null && apiKey.trim().isNotEmpty;
-      final wantVision = (quizReady && quizConfig.enableVision) || legacyReady;
+      final wantVision = quizReady ? quizConfig.enableVision : legacyReady;
       if (wantVision && slideImgUrl.isNotEmpty) {
         try {
           final imgResp = await dio.get<List<int>>(

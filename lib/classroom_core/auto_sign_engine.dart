@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart';
 
 import '../cli/store.dart';
+import '../services/campus_time.dart';
 import 'chaoxing_client.dart';
 import 'chaoxing_location.dart';
 import 'easemob_msync.dart';
@@ -314,8 +315,7 @@ class AutoSignEngine {
         text.contains('请求频率') ||
         text.contains('系统繁忙') ||
         text.contains('被限制') ||
-        text.contains('风控') ||
-        text.contains('forbidden');
+        text.contains('风控');
   }
 
   final HelperStore helperStore;
@@ -596,7 +596,7 @@ class AutoSignEngine {
   Future<void> _tick({bool forceInitial = false}) async {
     if (!_running || !_config.enabled) return;
     final now = DateTime.now();
-    if (!forceInitial && _config.nightSleep && isNightSleepWindow(now)) {
+    if (_config.nightSleep && isNightSleepWindow(campusNow())) {
       return;
     }
 

@@ -234,6 +234,17 @@ void main() {
       expect(paths, ['/api/v3/app/qr-code/verify', '/api/v3/lesson/checkin']);
     });
 
+    test('雨课堂设备 uuid 在同一 store 内持久复用', () async {
+      final first = helperStore.deviceUuid;
+      final second = helperStore.deviceUuid;
+      expect(first, isNotEmpty);
+      expect(second, first);
+      expect(
+        await File(helperStore.store.path('helper-device-uuid.txt')).exists(),
+        isTrue,
+      );
+    });
+
     test('verify 返回 code 0、没有 ticket 也没有 lessonId 时直接失败', () async {
       final paths = <String>[];
       final dio = Dio()
@@ -248,10 +259,49 @@ void main() {
       final client = HeadlessRainClient(helperStore, dio: dio);
       final res = await client.signInByQrUrl(
         'https://changjiang.yuketang.cn/qr/no-lid',
+        allowLidFetch: false,
       );
       expect(res.results.single.success, isFalse);
       expect(res.results.single.message, contains('lessonId'));
-      expect(paths, ['/api/v3/app/qr-code/verify']);
+      expect(paths, ['/api/v3/app/qr-code/verify', '/api/v3/app/scan']);
     });
+
+    test(
+      'verify 无 ticket 且缺 lessonId 时允许用 /app/scan 补 lessonId 再 checkin',
+      () async {
+        final paths = <String>[];
+        final dio = Dio()
+          ..httpClientAdapter = _MockAdapter((opts) async {
+            paths.add(opts.path);
+            if (opts.path.endsWith('/api/v3/app/qr-code/verify')) {
+              return _jsonResp({
+                'code': 0,
+                'msg': 'OK',
+                'data': {'role': 5},
+              });
+            }
+            if (opts.path.endsWith('/api/v3/app/scan')) {
+              return _jsonResp({
+                'code': 0,
+                'data': {'value': '777'},
+              });
+            }
+            if (opts.path.endsWith('/api/v3/lesson/checkin')) {
+              return _jsonResp({'code': 0, 'msg': 'success'});
+            }
+            return _jsonResp({'code': -1});
+          });
+        final client = HeadlessRainClient(helperStore, dio: dio);
+        final res = await client.signInByQrUrl(
+          'https://changjiang.yuketang.cn/qr/scan-lid',
+        );
+        expect(res.results.single.success, isTrue);
+        expect(paths, [
+          '/api/v3/app/qr-code/verify',
+          '/api/v3/app/scan',
+          '/api/v3/lesson/checkin',
+        ]);
+      },
+    );
   });
 }

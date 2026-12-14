@@ -1,6 +1,8 @@
 // 合肥工业大学教务系统（eams5-student）数据模型与课表计算工具。
 // 对齐 HFUTone `src/jwapi.py` / `src/jwschedule.py` / `src/jwnews.py`。
 
+import '../services/campus_time.dart';
+
 class JwLayoutUnit {
   final int index;
   final String startTime;
@@ -382,7 +384,7 @@ class JwScheduleUtils {
   }
 
   static int computeWeekIndex(String week1Monday, [DateTime? today]) {
-    final now = today ?? DateTime.now();
+    final now = today ?? campusNow();
     final ref = DateTime(now.year, now.month, now.day);
     DateTime? start;
     final m = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})').firstMatch(week1Monday.trim());

@@ -1900,7 +1900,11 @@ class RelayServer {
     final autoSubmit = job['autoSubmit'] == true;
     final apiKey = await readSecret('dashscope_key');
     final aiQuizConfig = await _loadAiQuizConfig();
-    if (apiKey.trim().isEmpty && aiQuizConfig.apiKey.trim().isEmpty) {
+    final localAi = aiQuizConfig.baseUrl.contains('localhost') ||
+        aiQuizConfig.baseUrl.contains('127.0.0.1');
+    if (apiKey.trim().isEmpty &&
+        aiQuizConfig.apiKey.trim().isEmpty &&
+        !localAi) {
       throw StateError('中继端未配置 dashscope_key');
     }
 

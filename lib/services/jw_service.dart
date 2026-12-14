@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:html/parser.dart' as html_parser;
 
 import '../models/jw_models.dart';
+import 'campus_time.dart';
 import 'webvpn_codec.dart';
 
 /// 合肥工业大学教务系统（eams5-student + 多源教务通知 + 会话探活）客户端。
@@ -104,6 +105,7 @@ class JwService extends ChangeNotifier {
       useWebVpn ? WebVpnCodec.toWebVpn(jxglstuBase) : jxglstuBase;
 
   int get currentWeek => JwScheduleUtils.computeWeekIndex(currentWeek1Monday);
+  int get displayWeek => JwScheduleUtils.computeWeekIndex(week1Monday);
 
   List<JwExam> get upcomingExams {
     final list = exams.where((e) {
@@ -117,7 +119,7 @@ class JwService extends ChangeNotifier {
   JwExam? get nextExam => upcomingExams.isEmpty ? null : upcomingExams.first;
 
   List<JwCourse> todayCourses([DateTime? now]) {
-    final dt = now ?? DateTime.now();
+    final dt = now ?? campusNow();
     final wk = JwScheduleUtils.computeWeekIndex(currentWeek1Monday, dt);
     final dow = dt.weekday;
     final list = currentCourses
@@ -446,6 +448,7 @@ class JwService extends ChangeNotifier {
 
   /// 同步全部教务数据（课表 + 考试 + 培养方案 + 学籍档案）
   Future<bool> syncAll({int? targetSemesterId}) async {
+    if (busy) return false;
     busy = true;
     lastError = '';
     statusMessage = '正在同步教务课表与考试安排…';
@@ -550,6 +553,12 @@ class JwService extends ChangeNotifier {
       }
     }
     if (parsedSems.isNotEmpty) semesters = parsedSems;
+    // 教务页的 selected option 才是当前学期的权威来源；只靠本地日期猜测
+    // 在开学前/假期会猜错，导致首页周次一直按错误学期计算。
+    final selectedSemesterId = _selectedSemesterId(html);
+    if (selectedSemesterId != null) {
+      currentSemesterId = selectedSemesterId;
+    }
   }
 
   Future<void> fetchTimetable({
@@ -759,6 +768,18 @@ class JwService extends ChangeNotifier {
       }
     }
     return out;
+  }
+
+  static int? _selectedSemesterId(String html) {
+    final doc = html_parser.parse(html);
+    for (final option in doc.querySelectorAll('option')) {
+      if (option.attributes['selected'] == null) continue;
+      final value = (option.attributes['value'] ?? '').trim();
+      if (value.endsWith('4') && RegExp(r'^\d{3,4}$').hasMatch(value)) {
+        return int.tryParse(value);
+      }
+    }
+    return null;
   }
 
   Future<String> _readCookie(Uri uri, String name) async {

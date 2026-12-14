@@ -344,33 +344,33 @@ void main() {
       final dio = Dio();
       dio.options.validateStatus = (status) => status != null && status < 500;
       dio.httpClientAdapter = _JwMockAdapter((options) async {
-          final path = options.uri.path;
-          if (path == '/cas/vercode') {
-            return ResponseBody.fromBytes(List<int>.filled(80, 1), 200);
-          }
-          if (path == '/cas/login' && options.method == 'GET') {
-            getLoginCount++;
-            return _html(_casPage('execution_$getLoginCount'));
-          }
-          if (path == '/cas/login' && options.method == 'POST') {
-            postCount++;
-            posts.add(Map<String, String>.from(options.data as Map));
-            if (postCount == 1) return _html(_casPage('execution_1'));
-            return ResponseBody.fromString(
-              '',
-              302,
-              headers: {
-                'location': [
-                  'http://jxglstu.hfut.edu.cn/eams5-student/neusoft-sso/login',
-                ],
-              },
-            );
-          }
-          if (path == '/neusoft-sso/login') {
-            return _html('<html><body>我的课表</body></html>');
-          }
+        final path = options.uri.path;
+        if (path == '/cas/vercode') {
+          return ResponseBody.fromBytes(List<int>.filled(80, 1), 200);
+        }
+        if (path == '/cas/login' && options.method == 'GET') {
+          getLoginCount++;
+          return _html(_casPage('execution_$getLoginCount'));
+        }
+        if (path == '/cas/login' && options.method == 'POST') {
+          postCount++;
+          posts.add(Map<String, String>.from(options.data as Map));
+          if (postCount == 1) return _html(_casPage('execution_1'));
+          return ResponseBody.fromString(
+            '',
+            302,
+            headers: {
+              'location': [
+                'http://jxglstu.hfut.edu.cn/eams5-student/neusoft-sso/login',
+              ],
+            },
+          );
+        }
+        if (path == '/neusoft-sso/login') {
           return _html('<html><body>我的课表</body></html>');
-        });
+        }
+        return _html('<html><body>我的课表</body></html>');
+      });
       final svc = JwService(dio: dio);
       svc.setCredentials('2023210001', 'secret');
 
@@ -384,11 +384,7 @@ void main() {
       expect(posts.single['execution'], 'execution_1');
 
       // 重试时必须重新 GET 登录页，拿 execution_2 而不是复用旧令牌。
-      expect(
-        await svc.login(captcha: 'right'),
-        isTrue,
-        reason: svc.lastError,
-      );
+      expect(await svc.login(captcha: 'right'), isTrue, reason: svc.lastError);
       expect(getLoginCount, 2);
       expect(posts.length, 2);
       expect(posts.last['execution'], 'execution_2');
@@ -484,6 +480,15 @@ void main() {
 
       // 新学期解析为空时，不能把 semesterId 标成新学期。
       dio.httpClientAdapter = _JwMockAdapter((options) async {
+        if (options.uri.path.endsWith('/for-std/course-table/get-data')) {
+          return ResponseBody.fromString(
+            '{"lessonIds":[301]}',
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/json; charset=utf-8'],
+            },
+          );
+        }
         return ResponseBody.fromString(
           '{"result":{"lessonList":[],"scheduleList":[]}}',
           200,
@@ -499,6 +504,73 @@ void main() {
       expect(svc.semesterId, 200);
       expect(svc.currentSemesterId, 100);
       expect(svc.currentWeek1Monday, '2026-09-07');
+      svc.dispose();
+    });
+
+    test('首次同步用教务页面 selected 学期校准当前学期，避免日期猜测错误', () async {
+      final dio = Dio()
+        ..httpClientAdapter = _JwMockAdapter((options) async {
+          final path = options.uri.path;
+          if (path.endsWith('/for-std/course-table/info/2023210001')) {
+            return _html(
+              '<html><body>'
+              '<option value="414">2025-2026 第1学期</option>'
+              '<option selected value="434">2026-2027 第1学期</option>'
+              '<script>var bizTypeId = 2; var timeTableLayoutId = 0;</script>'
+              '</body></html>',
+            );
+          }
+          if (path.endsWith('/for-std/course-table/get-data')) {
+            return ResponseBody.fromString(
+              '{"lessonIds":[101]}',
+              200,
+              headers: {
+                Headers.contentTypeHeader: ['application/json; charset=utf-8'],
+              },
+            );
+          }
+          if (path.endsWith('/ws/schedule-table/datum')) {
+            return ResponseBody.fromString(
+              jsonEncode({
+                'result': {
+                  'lessonList': [
+                    {'id': 101, 'courseName': '新学期课程'},
+                  ],
+                  'scheduleList': [
+                    {
+                      'lessonId': 101,
+                      'date': '2026-09-14',
+                      'weekday': 1,
+                      'weekIndex': 1,
+                      'startUnit': 1,
+                      'endUnit': 2,
+                      'startTime': 800,
+                      'endTime': 940,
+                    },
+                  ],
+                },
+              }),
+              200,
+              headers: {
+                Headers.contentTypeHeader: ['application/json; charset=utf-8'],
+              },
+            );
+          }
+          return _html('<html><body>ok</body></html>');
+        });
+      final svc = JwService(dio: dio);
+      svc
+        ..studentId = '2023210001'
+        ..bizTypeId = '2'
+        ..layoutId = 0
+        ..currentSemesterId = 999
+        ..semesterId = 999;
+      final ok = await svc.syncAll();
+      expect(ok, isTrue);
+      expect(svc.currentSemesterId, 434);
+      expect(svc.semesterId, 434);
+      expect(svc.currentWeek1Monday, '2026-09-14');
+      expect(svc.currentCourses.single.name, '新学期课程');
       svc.dispose();
     });
   });

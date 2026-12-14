@@ -463,9 +463,11 @@ class HelperCli {
     final apiKey = envKey.isNotEmpty
         ? envKey
         : savedAiKey.isNotEmpty
-        ? savedAiKey
-        : await context.store.secret('dashscope_key');
-    if (apiKey.isEmpty) {
+            ? savedAiKey
+            : await context.store.secret('dashscope_key');
+    final localAi = savedConfig.baseUrl.contains('localhost') ||
+        savedConfig.baseUrl.contains('127.0.0.1');
+    if (apiKey.isEmpty && !localAi) {
       throw const CliFailure(
         'api_key_required',
         '请先通过 auth asr-key 配置 dashscope_key，或设置 DASHSCOPE_API_KEY。',

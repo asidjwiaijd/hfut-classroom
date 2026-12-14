@@ -65,7 +65,7 @@ class _JwPageState extends State<JwPage> {
   }
 
   int get _activeWeek {
-    final base = _jw.currentWeek;
+    final base = _jw.displayWeek;
     return (_selectedWeek ?? (base > 0 ? base : 1)).clamp(1, 22);
   }
 
@@ -568,6 +568,7 @@ class _JwPageState extends State<JwPage> {
                     ? null
                     : (v) {
                         if (v != null && v != _jw.semesterId) {
+                          setState(() => _selectedWeek = null);
                           unawaited(_jw.syncAll(targetSemesterId: v));
                         }
                       },
