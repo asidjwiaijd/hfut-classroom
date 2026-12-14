@@ -4,6 +4,7 @@ import '../app_controller.dart';
 import '../models/course.dart';
 import 'common.dart';
 import 'course_search.dart';
+import 'jw_page.dart';
 import 'phone_ui.dart';
 import '../services/campus_time.dart';
 
@@ -76,6 +77,7 @@ class PhoneCalendar extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 8),
+              JwHomeSummaryStrip(app: app),
               Row(
                 children: List.generate(7, (i) {
                   final day = monday.add(Duration(days: i));

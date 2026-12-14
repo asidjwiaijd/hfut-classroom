@@ -8,6 +8,7 @@ import '../models/course.dart';
 import 'common.dart';
 import 'course_visibility.dart';
 import 'course_search.dart';
+import 'jw_page.dart';
 import 'phone_calendar.dart';
 import 'phone_ui.dart';
 import '../services/campus_time.dart';
@@ -126,6 +127,7 @@ class _CalendarPageState extends State<CalendarPage> {
           ),
         ),
         SizedBox(height: 14),
+        JwHomeSummaryStrip(app: app),
         _filters(),
         SizedBox(height: 16),
         Expanded(

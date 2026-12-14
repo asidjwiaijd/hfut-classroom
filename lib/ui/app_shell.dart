@@ -11,6 +11,7 @@ import 'common.dart';
 import 'course_dialog.dart';
 import 'course_helper_page.dart';
 import 'jobs_page.dart';
+import 'jw_page.dart';
 import 'library_page.dart';
 import 'login_dialog.dart';
 import 'page_transition.dart';
@@ -28,7 +29,16 @@ const classroomWindowTitle = bool.fromEnvironment('HFUT_ASSISTANT_PREVIEW')
 class AppShell extends StatelessWidget {
   final AppController app;
   const AppShell({super.key, required this.app});
-  static const names = ['课程日历', '播放工作台', '回放资料库', '下载与转写', '设置', '课程助手', '智能体'];
+  static const names = [
+    '课程日历',
+    '播放工作台',
+    '回放资料库',
+    '下载与转写',
+    '设置',
+    '课程助手',
+    '智能体',
+    '工大教务',
+  ];
   static const icons = [
     Icons.calendar_month_outlined,
     Icons.play_circle_outline,
@@ -37,6 +47,7 @@ class AppShell extends StatelessWidget {
     Icons.tune,
     Icons.school_outlined,
     Icons.smart_toy_outlined,
+    Icons.menu_book_outlined,
   ];
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
@@ -54,6 +65,7 @@ class AppShell extends StatelessWidget {
             LogicalKeyboardKey.digit5,
             LogicalKeyboardKey.digit6,
             LogicalKeyboardKey.digit7,
+            LogicalKeyboardKey.digit8,
           ][i],
           alt: true,
         ): () =>
@@ -492,7 +504,7 @@ class _MobileShell extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final idx in const [2, 3, 4])
+            for (final idx in const [7, 2, 3, 4])
               ListTile(
                 leading: Icon(AppShell.icons[idx]),
                 title: Text(AppShell.names[idx]),
@@ -722,7 +734,8 @@ class _PageHost extends StatelessWidget {
         3 => JobsPage(app: app),
         4 => SettingsPage(app: app),
         5 => CourseHelperPage(app: app),
-        _ => AgentWorkspacePage(app: app),
+        6 => AgentWorkspacePage(app: app),
+        _ => JwPage(app: app),
       },
     );
   }
