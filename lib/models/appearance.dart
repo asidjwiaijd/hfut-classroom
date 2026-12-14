@@ -5,7 +5,8 @@ enum AppAccent {
   graphite('石墨', Color(0xff454c49)),
   forest('松绿', Color(0xff236448)),
   clay('陶土', Color(0xffa34b32)),
-  slate('海灰', Color(0xff285c91));
+  slate('海灰', Color(0xff285c91)),
+  terracotta('赤陶 · HFUTone', Color(0xffcc785c));
 
   final String label;
   final Color color;
@@ -15,6 +16,7 @@ enum AppAccent {
 enum AppBackground {
   neutral('中性灰'),
   paper('暖纸色'),
+  hfutonePaper('HFUTone 暖纸面'),
   custom('自定义纯色'),
   image('本地图片');
 
@@ -47,6 +49,14 @@ class AppearanceSettings {
     this.imageOpacity = .65,
     this.courseColors = const {},
   });
+
+  /// HFUTone 标志性暖纸面预设（#F7F4ED 纸面画布 · #FCFBF8 卡片 · #CC785C 赤陶强调色）
+  static const AppearanceSettings hfutonePreset = AppearanceSettings(
+    mode: ThemeMode.light,
+    accent: AppAccent.terracotta,
+    background: AppBackground.hfutonePaper,
+    panelOpacity: .96,
+  );
   factory AppearanceSettings.fromJson(dynamic value) {
     final raw = jsonMap(value);
     return AppearanceSettings(
@@ -145,11 +155,14 @@ class AppPalette extends ThemeExtension<AppPalette> {
     Brightness brightness,
   ) {
     final dark = brightness == Brightness.dark;
+    final warmPaper = appearance.background == AppBackground.hfutonePaper;
     final original = appearance.accentColor;
     var hsl = HSLColor.fromColor(original);
     // Keep a user-selected hue visible without losing readable control labels.
     var readable = original;
-    final face = dark ? const Color(0xff232622) : const Color(0xffffffff);
+    final face = dark
+        ? (warmPaper ? const Color(0xff262320) : const Color(0xff232622))
+        : (warmPaper ? const Color(0xfffcfbf8) : const Color(0xffffffff));
     double contrast(Color a, Color b) {
       final x = a.computeLuminance(), y = b.computeLuminance();
       return (x > y ? (x + .05) / (y + .05) : (y + .05) / (x + .05));
@@ -165,19 +178,27 @@ class AppPalette extends ThemeExtension<AppPalette> {
       panel: face.withValues(alpha: appearance.panelOpacity),
       courseColors: appearance.courseColors,
       accent: readable,
-      surface: dark ? const Color(0xff232622) : const Color(0xffffffff),
+      surface: face,
       canvas:
           appearance.background == AppBackground.custom &&
               appearance.customBackground != null
           ? Color(appearance.customBackground!)
           : dark
-          ? const Color(0xff191c19)
+          ? (warmPaper ? const Color(0xff1b1917) : const Color(0xff191c19))
+          : warmPaper
+          ? const Color(0xfff7f4ed)
           : appearance.background == AppBackground.paper
           ? const Color(0xfff5f4ef)
           : const Color(0xfff2f3f2),
-      ink: dark ? const Color(0xffe7e9e3) : const Color(0xff242923),
-      mutedText: dark ? const Color(0xffa8afa4) : const Color(0xff6a7069),
-      lineColor: dark ? const Color(0xff3a3f37) : const Color(0xffdfe2db),
+      ink: dark
+          ? (warmPaper ? const Color(0xffefeae2) : const Color(0xffe7e9e3))
+          : (warmPaper ? const Color(0xff1c1c1c) : const Color(0xff242923)),
+      mutedText: dark
+          ? (warmPaper ? const Color(0xffaea69b) : const Color(0xffa8afa4))
+          : (warmPaper ? const Color(0xff6e6a63) : const Color(0xff6a7069)),
+      lineColor: dark
+          ? (warmPaper ? const Color(0xff3e3933) : const Color(0xff3a3f37))
+          : (warmPaper ? const Color(0xffeceae4) : const Color(0xffdfe2db)),
       errorColor: dark ? const Color(0xffe8a08d) : const Color(0xffa13f32),
       successColor: dark ? const Color(0xff9bbfa2) : const Color(0xff3f6952),
     );
